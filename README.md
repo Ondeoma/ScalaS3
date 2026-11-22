@@ -7,6 +7,8 @@ Scala 3 / cats-effect / fs2 / http4s で実装する、S3 互換の分散オブ�
 
 ## 動かし方
 
+JDK 25 以上が必要です。
+
 ```bash
 SCALAS3_DATA=./data \
 SCALAS3_ACCESS_KEY=AKIDEXAMPLE0000001 \

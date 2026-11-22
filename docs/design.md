@@ -504,7 +504,7 @@ scalas3 layout apply                                   # 必要な場合だけ�
 
 ### 12.3 配布
 
-- JVM 版: fat jar と、Docker イメージ（distroless と JRE 21 以降）を用意します。
+- JVM 版: fat jar と、Docker イメージ（distroless と JRE 25 以降）を用意します。
 - Kubernetes: Helm チャートと StatefulSet を用意します。Operator は v1.x 以降に検討します。
 - ベアメタル: systemd の unit と、tarball を用意します。
 - native-image: CLI を主に配布します。サーバーの native 版は、CI でビルドを保証し、小さなノード向けの「実験的」な成果物として出します。

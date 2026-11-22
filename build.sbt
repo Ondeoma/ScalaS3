@@ -15,6 +15,12 @@ ThisBuild / scalacOptions ++= Seq(
 ThisBuild / Test / fork := true
 ThisBuild / Test / parallelExecution := true
 
+// JDK 25 の警告を止める（Scala の LazyVals が sun.misc.Unsafe を、Netty が System::loadLibrary を使う）。
+// 本番の起動（Dockerfile・systemd）にも同じオプションを付ける
+lazy val jdkWarningOptions = Seq("--sun-misc-unsafe-memory-access=allow", "--enable-native-access=ALL-UNNAMED")
+ThisBuild / Test / javaOptions ++= jdkWarningOptions
+ThisBuild / run / javaOptions ++= jdkWarningOptions
+
 lazy val V = new {
   val catsEffect = "3.7.1"
   val fs2 = "3.14.0"
@@ -198,3 +204,10 @@ lazy val cli = project
       "io.circe" %% "circe-parser" % V.circe
     ) ++ testDeps
   )
+
+// JDK 25 以上でビルドする（本番も JDK 25 で動かす）
+Global / onLoad := (Global / onLoad).value.andThen { s =>
+  val v = java.lang.Runtime.version.feature
+  if (v < 25) sys.error(s"JDK 25 以上が必要です（いまは JDK $v）")
+  s
+}

@@ -1,5 +1,5 @@
 # scalas3 のサーバーと CLI のイメージ。先に `sbt server/assembly cli/assembly` で jar を作っておく。
-FROM eclipse-temurin:21-jre
+FROM eclipse-temurin:25-jre
 
 # データディレクトリはイメージ内に作って scalas3 の所有にしておく。マウント先がイメージにないと、Docker は
 # 名前付きボリュームや匿名ボリュームを root 所有で作るため、非 root のサーバーが書き込めずに起動直後に落ちる。
@@ -8,7 +8,7 @@ RUN useradd --system --home /var/lib/scalas3 --create-home scalas3 \
  && install -d -o scalas3 -g scalas3 -m 0750 /var/lib/scalas3/data
 COPY server/target/scala-3.9.0/scalas3-server.jar /opt/scalas3/scalas3-server.jar
 COPY cli/target/scala-3.9.0/scalas3-cli.jar /opt/scalas3/scalas3-cli.jar
-RUN printf '#!/bin/sh\nexec java -jar /opt/scalas3/scalas3-cli.jar "$@"\n' > /usr/local/bin/scalas3 && chmod +x /usr/local/bin/scalas3
+RUN printf '#!/bin/sh\nexec java --sun-misc-unsafe-memory-access=allow --enable-native-access=ALL-UNNAMED -jar /opt/scalas3/scalas3-cli.jar "$@"\n' > /usr/local/bin/scalas3 && chmod +x /usr/local/bin/scalas3
 
 USER scalas3
 WORKDIR /var/lib/scalas3
@@ -22,4 +22,4 @@ ENV SCALAS3_DATA=/var/lib/scalas3/data \
     JAVA_TOOL_OPTIONS="-XX:+UseG1GC -XX:MaxRAMPercentage=50"
 VOLUME ["/var/lib/scalas3/data"]
 EXPOSE 3900 3901 3902 3903
-ENTRYPOINT ["java", "-jar", "/opt/scalas3/scalas3-server.jar"]
+ENTRYPOINT ["java", "--sun-misc-unsafe-memory-access=allow", "--enable-native-access=ALL-UNNAMED", "-jar", "/opt/scalas3/scalas3-server.jar"]
