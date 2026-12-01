@@ -92,7 +92,7 @@ object Main
   )
 
   private val job = Opts.subcommand("job", "管理ジョブをすぐに実行する")(
-    Opts.argument[String]("repair|gc|scrub|lifecycle|replication").map(j => call(Method.POST, s"/v1/jobs/$j"))
+    Opts.argument[String]("repair|gc|scrub|lifecycle|replication|replication-resync").map(j => call(Method.POST, s"/v1/jobs/$j"))
   )
 
   private val cert: Opts[IO[ExitCode]] = Opts.subcommand("cert", "ノード間 TLS の証明書")(

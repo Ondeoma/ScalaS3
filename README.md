@@ -75,7 +75,7 @@ sbt cli/assembly
 java -jar cli/target/scala-3.9.0/scalas3-cli.jar --endpoint http://127.0.0.1:3903 --token $SCALAS3_ADMIN_TOKEN status
 ```
 
-主なコマンド：`status`、`layout show|set|remove`、`key list|create|delete|grant`、`bucket list`、`remote list|set|delete`、`job <repair|gc|scrub|lifecycle|replication>`、`cert create`。
+主なコマンド：`status`、`layout show|set|remove`、`key list|create|delete|grant`、`bucket list`、`remote list|set|delete`、`job <repair|gc|scrub|lifecycle|replication|replication-resync>`、`cert create`。
 
 ## 配布物
 

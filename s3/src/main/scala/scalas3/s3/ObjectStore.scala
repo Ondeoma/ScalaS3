@@ -189,6 +189,19 @@ final class ObjectStore(meta: MetaClient, master: Option[Array[Byte]] = None, ca
     scanRecords(S3Keys.objectsPrefix(b.id), Bytes.prefixEnd(S3Keys.objectsPrefix(b.id)))
       .collect { case (p, v) if p.sub == S3Keys.SubReplication => (p.key, v) }
 
+  /** 今あるオブジェクト（削除マーカーを除く）すべてに複製待ちの印を書く。複製の設定が無いバケットでは何もしない。印を書いた数を返す。 */
+  def markAllForReplication(b: Bucket): IO[Int] =
+    IO.realTime.flatMap { now =>
+      scanRecords(S3Keys.objectsPrefix(b.id), Bytes.prefixEnd(S3Keys.objectsPrefix(b.id)))
+        .collect { case (p, v) if p.sub == S3Keys.SubHead && !S3Codec.obj(v).deleteMarker => p.key }
+        .map(key => replOps(b, key, now.toMillis))
+        .filter(_.nonEmpty)
+        .evalMap(ops => meta.write(Vector.empty, ops).void)
+        .compile
+        .count
+        .map(_.toInt)
+    }
+
   /** 複製が済んだら印を消す（その間に変更があれば、印の値が変わっているので残す）。 */
   def clearReplication(b: Bucket, key: String, seen: ByteVector): IO[Unit] =
     meta.write(Vector(Precondition.Equals(S3Keys.replication(b.id, key), seen)), Vector(KvOp.Delete(S3Keys.replication(b.id, key)))).void

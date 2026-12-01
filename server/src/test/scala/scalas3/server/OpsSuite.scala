@@ -165,6 +165,45 @@ class OpsSuite extends CatsEffectSuite:
       assertEquals(result._5, "COMPLETED", report.toString)
   }
 
+  test("クラスタ間の非同期複製：KeyPrefix で転送先のキーの前に付け、resync で設定より前からあるオブジェクトも送る") {
+    for
+      _ <- IO.blocking {
+        val reg = admin(a, "PUT", "/v1/remotes/backup2",
+          s"""{"endpoint":"http://127.0.0.1:${b.s3Address.port}","accessKey":"AKIDOPSB00000000001","secretKey":"opsbsecret0000000000000000000000000001"}""")
+        assertEquals(reg.statusCode(), 204, reg.body())
+        cb.createBucket(CreateBucketRequest.builder().bucket("shared-mirror").build())
+        val c = ca
+        c.createBucket(CreateBucketRequest.builder().bucket("early").build())
+        c.putObject(PutObjectRequest.builder().bucket("early").key("old.txt").contentType("text/plain").build(), RequestBody.fromString("before config"))
+        c.close()
+      }
+      _ <- a.store.updateBucketConfig("early", "replication",
+        Some("""<ReplicationConfiguration><Rule><ID>all</ID><Status>Enabled</Status><Prefix></Prefix><Destination><Bucket>arn:aws:s3:::shared-mirror</Bucket><Remote>backup2</Remote><KeyPrefix>early/</KeyPrefix></Destination></Rule></ReplicationConfiguration>"""))
+      before <- a.jobs("replication")
+      keysBefore <- IO.blocking(keys(cb, "shared-mirror"))
+      marked <- a.jobs("replication-resync")
+      _ <- IO.blocking {
+        val c = ca
+        c.putObject(PutObjectRequest.builder().bucket("early").key("new.txt").build(), RequestBody.fromString("after config"))
+        c.close()
+      }
+      _ <- a.jobs("replication")
+      result <- IO.blocking {
+        val c = cb
+        val got = c.getObjectAsBytes(GetObjectRequest.builder().bucket("shared-mirror").key("early/old.txt").build())
+        val ks = keys(c, "shared-mirror")
+        c.close()
+        (got.asUtf8String(), got.response().contentType(), ks)
+      }
+    yield
+      assertEquals(keysBefore, Nil, before.toString)
+      // 前のテストで複製を設定した origin の 2 件も印の対象になる
+      assertEquals(marked.toString, "3")
+      assertEquals(result._1, "before config")
+      assertEquals(result._2, "text/plain")
+      assertEquals(result._3, List("early/new.txt", "early/old.txt"))
+  }
+
   test("Admin API：認証、キーの発行と権限、レイアウト、メトリクス") {
     IO.blocking {
       val unauth = admin(a, "GET", "/v1/status", auth = false)

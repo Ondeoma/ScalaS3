@@ -52,8 +52,9 @@ object RemoteS3:
   * （何度変わっても最後の状態だけ送る）。SSE-C のオブジェクトは鍵が無いので送れない（印を残す）。
   */
 object Replicator:
-  final case class Report(replicated: Int, deleted: Int, failed: Int):
-    def +(o: Report): Report = Report(replicated + o.replicated, deleted + o.deleted, failed + o.failed)
+  /** errors は失敗の理由（最初の 5 件）。ジョブの結果に出して、原因を調べられるようにする。 */
+  final case class Report(replicated: Int, deleted: Int, failed: Int, errors: Vector[String] = Vector.empty):
+    def +(o: Report): Report = Report(replicated + o.replicated, deleted + o.deleted, failed + o.failed, (errors ++ o.errors).take(5))
 
   private val Replicated = Report(1, 0, 0)
   private val Deleted = Report(0, 1, 0)
@@ -69,21 +70,25 @@ object Replicator:
               case None => store.clearReplication(b, key, seen).as(Empty)
               case Some(rule) =>
                 store.getRemote(rule.remote).flatMap {
-                  case None => IO.pure(Failed)
+                  case None => IO.pure(Failed.copy(errors = Vector(s"${b.name}/$key: remote ${rule.remote} がありません")))
                   case Some(target) =>
                     val work = store.getObject(b, key).flatMap {
-                      case None => remote.delete(target, rule.bucket, key).as(Deleted)
+                      case None => remote.delete(target, rule.bucket, rule.destKey(key)).as(Deleted)
                       case Some(o) =>
                         plainKey(o.encryption, master).flatMap { dk =>
-                          val hs = o.headers ++ o.userMeta.map((k, v) => s"x-amz-meta-$k" -> v)
-                          remote.put(target, rule.bucket, key, o.size, hs, data.read(o.body, 0, o.size, dk)).as(Replicated)
+                          val hs = S3Service.withoutAwsChunked(o.headers) ++ o.userMeta.map((k, v) => s"x-amz-meta-$k" -> v)
+                          remote.put(target, rule.bucket, rule.destKey(key), o.size, hs, data.read(o.body, 0, o.size, dk)).as(Replicated)
                         }
                     }
-                    work.flatTap(_ => store.clearReplication(b, key, seen)).handleError(_ => Failed)
+                    work.flatTap(_ => store.clearReplication(b, key, seen)).handleError(e => Failed.copy(errors = Vector(s"${b.name}/$key: ${e.getMessage}")))
                 }
           }.compile.fold(acc)(_ + _)
       }
     }
+
+  /** 複製を設定したバケットの、今あるオブジェクトすべてを複製待ちにする（設定する前からあったものも、次の複製で送られる）。印を書いた数を返す。 */
+  def resync(store: ObjectStore): IO[Int] =
+    store.listBuckets.flatMap(bs => ReplicationConfig.configured(bs).traverse((b, _) => store.markAllForReplication(b)).map(_.sum))
 
   /** 平文に戻すための鍵。SSE-C は鍵が無いので送れない。SSE-S3 でマスター鍵が無ければ、暗号文を平文として送らないように失敗させる。 */
   private def plainKey(enc: Option[Encryption], master: Option[Array[Byte]]): IO[Option[Array[Byte]]] =

@@ -821,7 +821,8 @@ final class S3Service(store: ObjectStore, data: DataPath, config: S3Config):
     yield String(bytes, UTF_8)
 
   private def responseHeaders(ctx: Ctx, o: ObjectRecord): List[Header.Raw] =
-    val base = if o.headers.contains("content-type") then o.headers else o.headers.updated("content-type", "binary/octet-stream")
+    val hs = S3Service.withoutAwsChunked(o.headers)
+    val base = if hs.contains("content-type") then hs else hs.updated("content-type", "binary/octet-stream")
     val merged = responseOverrides.foldLeft(base)((m, kv) => ctx.q.get(kv._2).fold(m)(v => m.updated(kv._1, v)))
     merged.toList.map((k, v) => hdr(k, v))
 
@@ -877,7 +878,17 @@ object S3Service:
   private val storedHeaderNames = List("content-type", "content-encoding", "content-disposition", "content-language", "cache-control", "expires")
 
   def storedHeaders(req: Request[IO]): Map[String, String] =
-    storedHeaderNames.flatMap(h => header(req, h).map(h -> _)).toMap
+    withoutAwsChunked(storedHeaderNames.flatMap(h => header(req, h).map(h -> _)).toMap)
+
+  /** Content-Encoding から aws-chunked を除く（本文の送り方の印で、S3 は保存しない。残すと GET の応答や複製の転送先で
+    * 本文が aws-chunked だと誤解される）。ほかに無ければヘッダーごと除く。2026-12-01 より前に保存したオブジェクトにも残っているので、
+    * 読み出しと複製でも通す。
+    */
+  def withoutAwsChunked(hs: Map[String, String]): Map[String, String] =
+    hs.get("content-encoding").fold(hs) { v =>
+      val rest = v.split(",").map(_.trim).filter(e => e.nonEmpty && !e.equalsIgnoreCase("aws-chunked"))
+      if rest.isEmpty then hs - "content-encoding" else hs.updated("content-encoding", rest.mkString(","))
+    }
 
   def userMeta(req: Request[IO]): Map[String, String] =
     req.headers.headers.flatMap { h =>

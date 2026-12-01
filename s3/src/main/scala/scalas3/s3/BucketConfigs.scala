@@ -98,8 +98,12 @@ object Lifecycle:
       }
     yield Report(results.map(_._1).sum, results.map(_._2).sum, results.map(_._3).sum, aborted)
 
-/** レプリケーション設定。Destination/Bucket の ARN と、scalas3 独自の Remote（Admin API で登録した転送先の名前）。 */
-final case class ReplicationRule(id: String, prefix: String, remote: String, bucket: String)
+/** レプリケーション設定。Destination/Bucket の ARN と、scalas3 独自の Remote（Admin API で登録した転送先の名前）と
+  * KeyPrefix（転送先でキーの前に付ける文字列。複数のバケットを 1 つの転送先にまとめるときに、キーが重ならないように使う。無ければそのまま）。
+  */
+final case class ReplicationRule(id: String, prefix: String, remote: String, bucket: String, keyPrefix: String = ""):
+  /** 転送先でのキー。 */
+  def destKey(key: String): String = keyPrefix + key
 
 object ReplicationConfig:
   def parse(xml: String): Either[S3Error, List[ReplicationRule]] =
@@ -107,7 +111,8 @@ object ReplicationConfig:
       val dest = r \ "Destination"
       val bucket = (dest \ "Bucket").text.trim.stripPrefix("arn:aws:s3:::")
       val remote = (dest \ "Remote").text.trim
-      Option.when(bucket.nonEmpty && remote.nonEmpty)(ReplicationRule(RuleXml.id(r), RuleXml.prefix(r), remote, bucket))
+      val keyPrefix = (dest \ "KeyPrefix").text.trim
+      Option.when(bucket.nonEmpty && remote.nonEmpty)(ReplicationRule(RuleXml.id(r), RuleXml.prefix(r), remote, bucket, keyPrefix))
     }
 
   /** 複製の設定があるバケットと、そのルール。 */

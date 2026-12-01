@@ -56,3 +56,11 @@ class HelpersSuite extends FunSuite:
     assert(Checksummer.supported("CRC64NVME"))
     assert(!Checksummer.supported("md5"))
   }
+
+  test("withoutAwsChunked：Content-Encoding の aws-chunked だけを除き、ほかに無ければヘッダーごと除く") {
+    val ct = "content-type" -> "text/plain"
+    assertEquals(S3Service.withoutAwsChunked(Map(ct, "content-encoding" -> "aws-chunked")), Map(ct))
+    assertEquals(S3Service.withoutAwsChunked(Map("content-encoding" -> "aws-chunked, gzip")), Map("content-encoding" -> "gzip"))
+    assertEquals(S3Service.withoutAwsChunked(Map("content-encoding" -> "gzip")), Map("content-encoding" -> "gzip"))
+    assertEquals(S3Service.withoutAwsChunked(Map(ct)), Map(ct))
+  }

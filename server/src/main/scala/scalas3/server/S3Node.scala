@@ -198,7 +198,9 @@ object S3Node:
         "gc" -> core.gc(cfg.gcGrace),
         "scrub" -> core.scrub,
         "lifecycle" -> IO.realTime.flatMap(now => Lifecycle.run(core.store, now.toMillis)),
-        "replication" -> Replicator.run(core.store, core.data, cfg.s3.masterKey, remote)
+        "replication" -> Replicator.run(core.store, core.data, cfg.s3.masterKey, remote),
+        // 複製を設定する前からあったオブジェクトも送るために、すべてを複製待ちにする（送るのは次の replication）
+        "replication-resync" -> Replicator.resync(core.store)
       )
       // ライフサイクルと複製は、システムレンジのリーダーのノードだけが行う（重複を避ける）
       _ <- leaderOnly(core, cfg.lifecycleInterval, "lifecycle", jobs("lifecycle"))
