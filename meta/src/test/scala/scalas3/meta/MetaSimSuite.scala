@@ -82,6 +82,25 @@ class MetaSimSuite extends CatsEffectSuite:
     scalas3.sim.Sim.run(prog)
   }
 
+  test("1 ノード：同じキーへの上書きで膨らんだ大きさの見積もりは、分割点を探して足りなければ数えた量に直る") {
+    val prog = withCluster(Vector("solo"), 3L) { (_, c) =>
+      for
+        _ <- IO.sleep(2.seconds)
+        cl <- c.client(0).map(_.get)
+        // 20 キーを 50 回ずつ上書きする（中身は約 1KB のまま、見積もりは約 50 倍に増える）
+        _ <- (1 to 50).toList.traverse_(j => (1L to 20L).toList.traverse_(i => cl.write(Vector.empty, Vector(KvOp.Put(key(i), ByteVector.fill(40)(j.toByte))))))
+        _ <- IO.sleep(5.seconds)
+        node <- c.running.get.map(_("solo").node)
+        approx <- node.ranges.all.flatMap(_.traverse(r => r.sm.current.map(_.exists(_.id != 0L)).ifM(r.sm.approxBytes, IO.pure(0L)))).map(_.sum)
+        all <- cl.scan(Keys.DataStart, None, 1000)
+      yield
+        assertEquals(all._1.size, 20)
+        val live = all._1.map((k, v) => k.size + v.size).sum
+        assert(approx <= live * 4 + 1000, s"見積もりが直っていない: $approx（中身 $live）")
+    }
+    scalas3.sim.Sim.run(prog)
+  }
+
   test("3 ノード：分割・分断・電源断を繰り返しても、成功した書き込みは失われず CAS も正しい") {
     val ids = Vector("a", "b", "c")
     def scenario(seed: Long): IO[(Int, Int, Int)] = withCluster(ids, seed) { (net, c) =>

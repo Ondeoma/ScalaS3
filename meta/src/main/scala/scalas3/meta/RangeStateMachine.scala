@@ -49,6 +49,15 @@ final class RangeStateMachine private (
       case None    => lsm.get(statsKey).map(_.fold(0L)(_.toLong())).flatTap(v => stats.set(Some(v)))
     }
 
+  /** 見積もりを、数え直した量に置き換える。数えている間に適用で増えた分（いまの値 - 数え始めの値 observed）は足す。
+    * 見積もりはこのノードだけの目安なので、Raft を通さずに書く（適用と重なって上書きされても、次の判断でまた直る）。
+    */
+  def correctApproxBytes(counted: Long, observed: Long): IO[Unit] =
+    approxBytes.flatMap { cur =>
+      val v = counted + math.max(0L, cur - observed)
+      lsm.write(Seq(WriteOp.Put(statsKey, ByteVector.fromLong(v)))) >> stats.set(Some(v))
+    }
+
   def apply(index: Long, command: Option[ByteVector]): IO[ByteVector] =
     command match
       case None => lsm.write(Seq(appliedOp(index))).as(ByteVector.empty)

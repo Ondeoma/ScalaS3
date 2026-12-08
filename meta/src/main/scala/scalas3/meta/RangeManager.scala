@@ -367,24 +367,32 @@ final class RangeManager private (
   private def maybeSplit(client: MetaClient, r: Replica): IO[Unit] =
     (r.sm.approxBytes, r.sm.current).flatMapN {
       case (bytes, Some(d)) if bytes > config.splitBytes && d.id != 0L =>
-        findSplitKey(d, bytes).flatMap(_.traverse_ { key =>
-          for
-            newId <- allocateRangeId(client)
-            res <- r.node.propose(MetaCodec.command(Command.Split(key, newId, d.generation))).map(MetaCodec.writeResult)
-            _ <- res match
-              // 分割した 2 つのレンジの記述子をすぐに公開する（次の管理作業まで待たせない）
-              case WriteResult.Ok =>
-                client.forget(d.id) >> publishDescriptor(client, r).attempt.void >>
-                  r.sm.current.flatMap(_.traverse_ { left =>
-                    val right = RangeDescriptor(newId, key, d.end, d.replicas, left.generation)
-                    val rk = Keys.rangeDescriptor(newId)
-                    client.write(Vector(Precondition.Absent(rk)), Vector(KvOp.Put(rk, RangeDescriptor.encode(right)))).attempt.void
-                  })
-              case _ => IO.unit
-          yield ()
-        })
+        findSplitKey(d, bytes).flatMap {
+          // 見積もりは削除と上書きで減らないので、中身が見積もりの半分に満たないことがある。そのままだと、分割点を探して
+          // 区間を最後まで読み、見つからずに終わるのを管理作業のたびに繰り返す（CPU を使い続けた）。数えた量に直す
+          case Left(counted) if counted < bytes / 2 =>
+            IO(System.err.println(s"[meta] range ${d.id}: approximate size $bytes corrected to $counted")) >> r.sm.correctApproxBytes(counted, bytes)
+          case Left(_) => IO.unit
+          case Right(key) => split(client, r, d, key)
+        }
       case _ => IO.unit
     }
+
+  private def split(client: MetaClient, r: Replica, d: RangeDescriptor, key: ByteVector): IO[Unit] =
+    for
+      newId <- allocateRangeId(client)
+      res <- r.node.propose(MetaCodec.command(Command.Split(key, newId, d.generation))).map(MetaCodec.writeResult)
+      _ <- res match
+        // 分割した 2 つのレンジの記述子をすぐに公開する（次の管理作業まで待たせない）
+        case WriteResult.Ok =>
+          client.forget(d.id) >> publishDescriptor(client, r).attempt.void >>
+            r.sm.current.flatMap(_.traverse_ { left =>
+              val right = RangeDescriptor(newId, key, d.end, d.replicas, left.generation)
+              val rk = Keys.rangeDescriptor(newId)
+              client.write(Vector(Precondition.Absent(rk)), Vector(KvOp.Put(rk, RangeDescriptor.encode(right)))).attempt.void
+            })
+        case _ => IO.unit
+    yield ()
 
   /** 右隣のレンジと統合する（設計 §17「レンジの統合」）。
     *   1. 右隣を探す（記述子の start が自分の end と一致するもの）
@@ -489,16 +497,17 @@ final class RangeManager private (
       case _    => IO.unit
     }
 
-  /** 区間のおよそ真ん中で、境界関数が認めるキーを探す。 */
-  private def findSplitKey(d: RangeDescriptor, approx: Long): IO[Option[ByteVector]] =
+  /** 区間のおよそ真ん中で、境界関数が認めるキーを探す。見つからなければ、数えた中身の量を Left で返す。 */
+  private def findSplitKey(d: RangeDescriptor, approx: Long): IO[Either[Long, ByteVector]] =
+    def inside(k: ByteVector) = Bytes.compare(k, d.start) > 0 && d.end.forall(e => Bytes.compare(k, e) < 0)
     lsm
       .scan(d.start, d.end)
-      .scan((0L, Option.empty[ByteVector])) { case ((acc, _), (k, v)) => (acc + k.size + v.size, Some(k)) }
-      .dropWhile(_._1 < approx / 2)
-      .map(_._2.flatMap(config.splitBoundary))
-      .collectFirst { case Some(k) if Bytes.compare(k, d.start) > 0 && d.end.forall(e => Bytes.compare(k, e) < 0) => k }
+      .mapAccumulate(0L)((acc, kv) => (acc + kv._1.size + kv._2.size, kv._1))
+      .map((acc, k) => (if acc < approx / 2 then None else config.splitBoundary(k).filter(inside)).toRight(acc))
+      .takeThrough(_.isLeft)
       .compile
       .last
+      .map(_.getOrElse(Left(0L)))
 
   private def allocateRangeId(client: MetaClient): IO[Long] =
     client.get(Keys.NextRangeId).flatMap { cur =>
