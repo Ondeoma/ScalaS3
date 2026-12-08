@@ -29,6 +29,8 @@ final case class MetaConfig(
       * 読んだ。墓石は数えずに読み飛ばしていたので、大量に消したレンジでは、ゴミを全部読んでいた）。
       */
     mergeCheckInterval: FiniteDuration = 1.minute,
+    /** 統合の判定で数えた区間の中身を、見積もりが変わらない間に使い回す長さ（LiveCounts）。0 なら使い回さない。 */
+    liveCountTtl: FiniteDuration = 30.minutes,
     requestTimeout: FiniteDuration = 10.seconds,
     /** 分割点を「オブジェクトの境目」に揃える関数。None なら、その付近では分割しない。 */
     splitBoundary: ByteVector => Option[ByteVector] = Some(_),
@@ -62,7 +64,9 @@ final class RangeManager private (
     /** 統合で取り込まれ、このノードで片付けたレンジ。再び立ち上げない。 */
     retired: Ref[IO, Set[Long]],
     /** 最後に統合を調べた時刻（IO.monotonic）。 */
-    lastMergeCheck: Ref[IO, Option[FiniteDuration]]
+    lastMergeCheck: Ref[IO, Option[FiniteDuration]],
+    /** 統合の判定で数えた区間の中身の控え。 */
+    liveCounts: Ref[IO, LiveCounts]
 ):
 
   /** 管理作業や未知のグループの処理で使うクライアントを渡す（作成の順序の都合で後から）。 */
@@ -427,7 +431,15 @@ final class RangeManager private (
     */
   private def mergeCheckBytes(d: RangeDescriptor): IO[Long] =
     lsm.approximateBytes(d.start, d.end).flatMap { est =>
-      if est <= mergeLimit then IO.pure(est) else lsm.liveBytes(d.start, d.end, mergeLimit)
+      if est <= mergeLimit then IO.pure(est)
+      else
+        // 見積もりが前回と同じ区間は、数え直さない（LiveCounts）
+        (IO.monotonic, liveCounts.get).flatMapN { (now, counts) =>
+          counts.lookup(d.start, d.end, est, now) match
+            case Some(live) => IO.pure(live)
+            case None =>
+              lsm.liveBytes(d.start, d.end, mergeLimit).flatTap(live => liveCounts.update(_.record(d.start, d.end, est, live, now)))
+        }
     }
 
   /** 区間の中身のおおよその量（このノードの LSM から。mergeLimit を超えたら数えるのをやめる）。統合するときだけ使う。 */
@@ -501,11 +513,12 @@ object RangeManager:
       adopting <- Resource.eval(Ref.of[IO, Set[Long]](Set.empty))
       retired <- Resource.eval(Ref.of[IO, Set[Long]](Set.empty))
       lastMergeCheck <- Resource.eval(Ref.of[IO, Option[FiniteDuration]](None))
+      liveCounts <- Resource.eval(Ref.of[IO, LiveCounts](LiveCounts(config.liveCountTtl)))
       // 共有ログはレプリカより長く生かす（Resource は逆順に解放される）
       raftLog <- SharedRaftLog.open(fs, dir / "raftlog")
       // スナップショットはノード全体で、送信 2 本・取り込み 1 本まで（RaftNode の SnapshotLimits を参照）
       limits <- Resource.eval(SnapshotLimits(sends = 2, installs = 1))
-      rm <- Resource.make(IO.pure(new RangeManager(nodeId, fs, dir, lsm, raftLog, transport, config, replicas, lock, sup, seed, clientRef, adopting, limits, retired, lastMergeCheck)))(_.stopAll)
+      rm <- Resource.make(IO.pure(new RangeManager(nodeId, fs, dir, lsm, raftLog, transport, config, replicas, lock, sup, seed, clientRef, adopting, limits, retired, lastMergeCheck, liveCounts)))(_.stopAll)
     yield rm
 
   /** クラスタを作る。全初期メンバーが同じ内容を書くので、レンジ 0 と 1 の「インデックス 0 時点の状態」が一致する。 */
