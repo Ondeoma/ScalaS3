@@ -84,14 +84,33 @@ final class RangeManager private (
           sm <- RangeStateMachine.load(rangeId, lsm, d => supervisor.supervise(ensure(d.id)).void, retire)
           init <- lsm.get(Keys.rangeLocal(rangeId, Keys.RaftInit)).map(_.fold(SnapshotMeta(0, 0, Membership.empty))(MetaCodec.snapshotMeta))
           _ <- migrateLegacyLog(rangeId)
-          started <- (for
-            storage <- Resource.eval(raftLog.storage(rangeId))
-            node <- RaftNode.start(nodeId, rangeId, init, storage, sm, transport, config.raft, seed ^ rangeId, snapshotLimits)
-          yield node).allocated
-          (node, stop) = started
-          _ <- replicas.update(_.updated(rangeId, Replica(rangeId, node, sm, stop)))
+          lost <- logLost(rangeId, sm, init)
+          _ <-
+            if lost then
+              IO(System.err.println(s"[meta] range $rangeId has applied entries but no raft log (dropped by an unfinished cleanup); forgetting it")) >>
+                retired.update(_ + rangeId) >> forget(rangeId)
+            else
+              (for
+                storage <- Resource.eval(raftLog.storage(rangeId))
+                node <- RaftNode.start(nodeId, rangeId, init, storage, sm, transport, config.raft, seed ^ rangeId, snapshotLimits)
+              yield node).allocated.flatMap((node, stop) => replicas.update(_.updated(rangeId, Replica(rangeId, node, sm, stop))))
         yield ()
       )
+    }
+
+  /** 片付けの途中で落ちて、Raft のログだけが消えたレンジか（LSM には WAL がないので、記述子の削除が永続化される前に
+    * 落ちると、ログを消したあとで記述子が戻ってくる）。立ち上げると、ログにない適用位置でスナップショットを作ろうとして
+    * 毎回失敗し、再起動を繰り返す。
+    * 共有ログに記録がなく、スナップショットもないのに、初期位置と状態マシンのスナップショットより先まで適用済みなら、
+    * ログは消されている（適用するエントリは、適用の前にログに永続化される）。
+    */
+  private def logLost(rangeId: Long, sm: RangeStateMachine, init: SnapshotMeta): IO[Boolean] =
+    raftLog.knows(rangeId).flatMap {
+      case true => IO.pure(false)
+      case false =>
+        (raftLog.storage(rangeId).flatMap(_.load), sm.appliedIndex, sm.persistedSnapshot).mapN { (loaded, applied, smSnap) =>
+          loaded.snapshot.isEmpty && loaded.entries.isEmpty && applied > math.max(init.index, smSnap.fold(0L)(_.index))
+        }
     }
 
   private def legacyDir(rangeId: Long): Path = dir / "raft" / rangeId.toString
@@ -149,8 +168,11 @@ final class RangeManager private (
         data.fold(fs2.Stream.empty.covary[IO])(d => s.scan(d.start, d.end))).map(_._1).compile.toVector
     }
 
-  /** レンジの Raft のログ（共有ログの分と、以前の形式のディレクトリ）を消す。 */
-  private def dropLog(rangeId: Long): IO[Unit] = raftLog.drop(rangeId) >> removeLegacyDir(rangeId)
+  /** レンジの Raft のログ（共有ログの分と、以前の形式のディレクトリ）を消す。
+    * 先に LSM を flush して、それまでに書いたキーの削除（記述子など）を永続化する。ログの削除はすぐ永続化されるので、
+    * 逆の順だと、落ちたときに記述子だけが戻り、ログのないレンジが立ち上がる。
+    */
+  private def dropLog(rangeId: Long): IO[Unit] = lsm.flush >> raftLog.drop(rangeId) >> removeLegacyDir(rangeId)
 
   /** 統合で取り込まれる右のレンジの、このノードのレプリカを止めて片付ける（左のレンジが統合を適用するときに呼ぶ）。
     *
@@ -163,8 +185,14 @@ final class RangeManager private (
       _ <- retired.update(_ + rangeId)
       r <- replicas.modify(m => (m - rangeId, m.get(rangeId)))
       _ <- r.traverse_(_.stop.attempt)
+      _ <- forget(rangeId)
+    yield ()
+
+  /** レンジ固有のキー、スナップショットの預かり、Raft のログを消す（区間のデータは消さない）。 */
+  private def forget(rangeId: Long): IO[Unit] =
+    for
       keys <- replicaKeys(rangeId, None)
-      // 記述子と切り替え中の印を先に消す（ここで落ちても、起動時に右のレプリカが立ち上がらない）
+      // 記述子と切り替え中の印を先に消す（dropLog が先に flush するので、ログより前に永続化され、落ちても起動時に立ち上がらない）
       local = Set(Keys.Descriptor, Keys.Installing).map(Keys.rangeLocal(rangeId, _))
       _ <- lsm.write(keys.filter(local.contains).map(WriteOp.Delete(_)))
       _ <- RangeStateMachine.deleteAll(lsm, fs2.Stream.emits(keys.filterNot(local.contains)))
